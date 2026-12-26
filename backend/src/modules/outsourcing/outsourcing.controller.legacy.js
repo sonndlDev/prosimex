@@ -685,6 +685,92 @@ export const getPendingReturns = async (req, res) => {
   }
 };
 
+// Lịch sử các mẻ nhập về gộp (để in lại). Mỗi "mẻ" = các dòng cùng created_at + created_by
+// (CURRENT_TIMESTAMP cố định theo transaction nên 1 lần addReturnBatch -> cùng created_at).
+export const getReturnBatches = async (req, res) => {
+  try {
+    const { date_from, date_to, limit } = req.query;
+    const params = [];
+    let where = "WHERE t.type = 'PLATING' AND t.deleted_at IS NULL";
+    if (date_from) { params.push(date_from); where += ` AND r.returned_at >= $${params.length}`; }
+    if (date_to) { params.push(date_to); where += ` AND r.returned_at <= $${params.length}`; }
+
+    const query = `
+      SELECT
+        r.created_at, r.created_by, r.returned_at,
+        COALESCE(u.full_name, u.username) AS creator_name,
+        t.id AS ticket_id, t.ticket_code,
+        o.order_code, o.name AS order_name,
+        p.name AS product_name,
+        s.name AS supplier_name,
+        r.quantity_returned, r.accessory_quantity_returned
+      FROM outsourcing_returns r
+      JOIN outsourcing_ticket_items i ON r.ticket_item_id = i.id
+      JOIN outsourcing_tickets t ON i.ticket_id = t.id
+      LEFT JOIN products p ON i.product_id = p.id
+      LEFT JOIN orders o ON i.order_id = o.id
+      LEFT JOIN suppliers s ON t.supplier_id = s.id
+      LEFT JOIN users u ON r.created_by = u.id
+      ${where}
+      ORDER BY r.created_at DESC, t.ticket_code
+    `;
+    const result = await pool.query(query, params);
+
+    // Gộp theo created_at + created_by
+    const map = new Map();
+    for (const row of result.rows) {
+      const key = `${row.created_at?.toISOString?.() || row.created_at}__${row.created_by}`;
+      let b = map.get(key);
+      if (!b) {
+        b = {
+          batch_key: key,
+          created_at: row.created_at,
+          returned_at: row.returned_at,
+          created_by: row.created_by,
+          creator_name: row.creator_name,
+          lines: [],
+          total_main: 0,
+          total_accessory: 0,
+          ticket_ids: new Set(),
+        };
+        map.set(key, b);
+      }
+      b.lines.push({
+        ticket_code: row.ticket_code,
+        order_code: row.order_code,
+        order_name: row.order_name,
+        product_name: row.product_name,
+        supplier_name: row.supplier_name,
+        quantity_returned: parseFloat(row.quantity_returned || 0),
+        accessory_quantity_returned: parseFloat(row.accessory_quantity_returned || 0),
+      });
+      b.total_main += parseFloat(row.quantity_returned || 0);
+      b.total_accessory += parseFloat(row.accessory_quantity_returned || 0);
+      b.ticket_ids.add(row.ticket_id);
+    }
+
+    const cap = Math.min(parseInt(limit, 10) || 50, 200);
+    const batches = Array.from(map.values())
+      .slice(0, cap)
+      .map(b => ({
+        batch_key: b.batch_key,
+        created_at: b.created_at,
+        returned_at: b.returned_at,
+        creator_name: b.creator_name,
+        line_count: b.lines.length,
+        ticket_count: b.ticket_ids.size,
+        total_main: b.total_main,
+        total_accessory: b.total_accessory,
+        lines: b.lines,
+      }));
+
+    res.json(batches);
+  } catch (error) {
+    console.error("Get Return Batches Error:", error);
+    res.status(500).json({ message: "Lỗi khi lấy lịch sử nhập về" });
+  }
+};
+
 // Nhập về gộp nhiều dòng (nhiều phiếu) trong 1 transaction
 export const addReturnBatch = async (req, res) => {
   const { returned_at, lines } = req.body;

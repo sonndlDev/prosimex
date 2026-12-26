@@ -25,6 +25,10 @@ export const outsourcingService = {
     const { data } = await api.post('/outsourcing/returns/batch', payload);
     return data;
   },
+  getReturnBatches: async (params = {}) => {
+    const { data } = await api.get('/outsourcing/return-batches', { params });
+    return data;
+  },
   updateReturn: async (returnId, payload) => {
     const { data } = await api.put(`/outsourcing/returns/${returnId}`, payload);
     return data;

@@ -1795,6 +1795,10 @@ function InboundWorklist({ orders, products, suppliers, setActiveTab }) {
   const [saving, setSaving] = useState(false);
   const [lastBatch, setLastBatch] = useState(null);
   const [slipOpen, setSlipOpen] = useState(false);
+  const [printBatch, setPrintBatch] = useState(null); // batch đang xem để in (preview hoặc đã lưu)
+  const [batches, setBatches] = useState([]); // lịch sử các mẻ đã nhập về (để in lại)
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyTab, setHistoryTab] = useState("merged"); // "solo" = phiếu riêng, "merged" = gộp chung
   const [detailId, setDetailId] = useState(null); // ticket_item_id đang mở drawer chi tiết (KG/Ghi chú)
 
   const setFilter = (key, value) => setFilters(prev => ({ ...prev, [key]: value }));
@@ -1813,10 +1817,21 @@ function InboundWorklist({ orders, products, suppliers, setActiveTab }) {
     }
   };
 
+  const loadBatches = async () => {
+    try {
+      const data = await outsourcingService.getReturnBatches({ limit: 50 });
+      setBatches(Array.isArray(data) ? data : []);
+    } catch { /* lịch sử không chặn luồng chính */ }
+  };
+
   useEffect(() => {
     loadPending();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters.supplier_id, filters.date_from, filters.date_to, filters.order_id, filters.product_id, filters.search]);
+
+  useEffect(() => {
+    loadBatches();
+  }, []);
 
   const setDraft = (id, field, value) => setDrafts(prev => {
     const cur = { ...prev[id], [field]: value };
@@ -1852,6 +1867,80 @@ function InboundWorklist({ orders, products, suppliers, setActiveTab }) {
   const detailRow = detailId != null ? rows.find(r => r.ticket_item_id === detailId) : null;
   const detailDraft = detailRow ? (drafts[detailRow.ticket_item_id] || {}) : {};
   const clearLine = (id) => setDrafts(prev => { const n = { ...prev }; delete n[id]; return n; });
+  const openPrint = (b) => { setHistoryOpen(false); setPrintBatch(b); setSlipOpen(true); };
+  const printCurrent = () => openPrint({
+    returned_at: returnedAt,
+    lines: selectedLines.map(l => ({ ...l.row, quantity_returned: l.quantity_returned, accessory_quantity_returned: l.accessory_quantity_returned })),
+  });
+  const soloBatches = batches.filter(b => (b.ticket_count || 0) <= 1);
+  const mergedBatches = batches.filter(b => (b.ticket_count || 0) > 1);
+  const renderBatchRow = (b, seq) => {
+    const pos = [...new Set((b.lines || []).map(l => l.ticket_code).filter(Boolean))];
+    const products = [...new Set((b.lines || []).map(l => l.product_name).filter(Boolean))];
+    const productPreview = products.slice(0, 3).join(", ") + (products.length > 3 ? ` +${products.length - 3}` : "");
+    return (
+      <div key={b.batch_key} className="group flex items-start gap-3 rounded-xl border border-zinc-200 bg-white p-3 transition-all hover:border-indigo-200 hover:shadow-sm">
+        <div className="flex h-12 w-14 shrink-0 flex-col items-center justify-center rounded-lg bg-indigo-50 leading-none text-indigo-700">
+          <span className="text-base font-black tabular-nums">{b.created_at ? DateTime.fromISO(b.created_at).toFormat("HH:mm") : "--:--"}</span>
+          <span className="mt-0.5 text-[9px] font-bold uppercase">Mẻ {seq}</span>
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-bold text-zinc-600">{b.line_count} dòng · {b.ticket_count} phiếu</span>
+            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-bold text-indigo-700">Σ về {fmtNum(b.total_main)}</span>
+            {b.total_accessory > 0 && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-700">Σ pk/lỗi {fmtNum(b.total_accessory)}</span>}
+          </div>
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {pos.slice(0, 4).map(po => (
+              <span key={po} className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-bold text-zinc-700">{po}</span>
+            ))}
+            {pos.length > 4 && <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-bold text-zinc-500">+{pos.length - 4} phiếu</span>}
+          </div>
+          <p className="mt-1 truncate text-[11px] text-zinc-400" title={products.join(", ")}>
+            {productPreview || "—"}{b.creator_name ? ` · ${b.creator_name}` : ""}
+          </p>
+        </div>
+        <Button type="button" variant="outline" size="sm" onClick={() => openPrint(b)} className="h-9 shrink-0 gap-1.5 font-bold text-indigo-600 hover:bg-indigo-50 group-hover:border-indigo-300">
+          <Printer className="h-3.5 w-3.5" /> In lại
+        </Button>
+      </div>
+    );
+  };
+  const renderBatchList = (list) => {
+    if (list.length === 0) {
+      return (
+        <div className="flex flex-col items-center justify-center gap-2 py-16 text-zinc-300">
+          <HistoryIcon className="h-10 w-10" />
+          <p className="text-sm font-medium text-zinc-400">Chưa có mẻ nào ở mục này.</p>
+        </div>
+      );
+    }
+    // Nhóm theo ngày về (list đã sắp xếp mới nhất trước)
+    const groups = [];
+    const idx = new Map();
+    list.forEach(b => {
+      const key = b.returned_at ? DateTime.fromISO(b.returned_at).toFormat("yyyy-MM-dd") : "—";
+      if (!idx.has(key)) { idx.set(key, groups.length); groups.push({ key, day: b.returned_at, items: [] }); }
+      groups[idx.get(key)].items.push(b);
+    });
+    return (
+      <div className="flex max-h-[58vh] flex-col gap-4 overflow-y-auto p-1">
+        {groups.map(g => (
+          <div key={g.key} className="flex flex-col gap-2">
+            <div className="sticky top-0 z-10 flex items-center gap-2 bg-zinc-50/95 py-1 backdrop-blur">
+              <Calendar className="h-3.5 w-3.5 text-zinc-400" />
+              <span className="text-xs font-black uppercase tracking-wide text-zinc-600">
+                {g.day ? DateTime.fromISO(g.day).toFormat("dd/MM/yyyy") : "—"}
+              </span>
+              <span className="rounded-full bg-zinc-200/70 px-2 py-0.5 text-[10px] font-black text-zinc-600">{g.items.length} mẻ</span>
+              <div className="h-px flex-1 bg-zinc-200" />
+            </div>
+            {g.items.map((b, i) => renderBatchRow(b, g.items.length - i))}
+          </div>
+        ))}
+      </div>
+    );
+  };
 
   const save = async () => {
     if (selectedLines.length === 0) { toast.warning("Chưa nhập SL về cho dòng nào"); return; }
@@ -1875,6 +1964,7 @@ function InboundWorklist({ orders, products, suppliers, setActiveTab }) {
       });
       setDrafts({});
       loadPending();
+      loadBatches();
     } catch (e) {
       toast.error(e?.response?.data?.message || "Lỗi khi lưu nhập về");
     } finally {
@@ -1962,7 +2052,12 @@ function InboundWorklist({ orders, products, suppliers, setActiveTab }) {
             <X className="h-4 w-4" /> Bỏ nhập
           </Button>
         )}
-        <span className="ml-auto text-xs font-bold text-zinc-400">{rows.length} dòng còn tồn</span>
+        <div className="ml-auto flex items-center gap-3">
+          <span className="text-xs font-bold text-zinc-400">{rows.length} dòng còn tồn</span>
+          <Button type="button" variant="outline" onClick={() => setHistoryOpen(true)} className="h-10 gap-1.5 font-bold">
+            <HistoryIcon className="h-4 w-4" /> Lịch sử nhập về
+          </Button>
+        </div>
       </div>
 
       {/* Bảng worklist */}
@@ -2081,9 +2176,14 @@ function InboundWorklist({ orders, products, suppliers, setActiveTab }) {
             <span className="text-xs font-bold text-zinc-600">
               <b className="text-zinc-900">{selectedLines.length}</b> dòng · <b className="text-zinc-900">{ticketCount}</b> phiếu · Σ về <b className="text-indigo-600">{fmtNum(totalMain)}</b> · Σ PK/lỗi <b className="text-amber-600">{fmtNum(totalAccessory)}</b> · Σ KG <b className="text-emerald-600">{fmtNum(totalNetKg)}</b>
             </span>
-            <Button type="button" onClick={save} disabled={saving} className="h-11 gap-2 bg-indigo-600 px-6 font-black text-white hover:bg-indigo-700">
-              <PackageCheck className="h-4 w-4" /> {saving ? "Đang lưu…" : "Lưu nhập về"}
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" onClick={printCurrent} className="h-11 gap-2 font-bold">
+                <Printer className="h-4 w-4" /> In phiếu nhập kho về
+              </Button>
+              <Button type="button" onClick={save} disabled={saving} className="h-11 gap-2 bg-indigo-600 px-6 font-black text-white hover:bg-indigo-700">
+                <PackageCheck className="h-4 w-4" /> {saving ? "Đang lưu…" : "Lưu nhập về"}
+              </Button>
+            </div>
           </div>
         </div>
       )}
@@ -2184,8 +2284,8 @@ function InboundWorklist({ orders, products, suppliers, setActiveTab }) {
             <CheckCircle2 className="h-5 w-5" /> Đã nhập về {lastBatch.lines.length} dòng ngày {DateTime.fromFormat(lastBatch.returned_at, "yyyy-MM-dd").toFormat("dd/MM/yyyy")}.
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="outline" onClick={() => setSlipOpen(true)} className="h-10 gap-2 font-bold">
-              <Printer className="h-4 w-4" /> In phiếu nhập về gộp
+            <Button type="button" variant="outline" onClick={() => openPrint(lastBatch)} className="h-10 gap-2 font-bold">
+              <Printer className="h-4 w-4" /> In phiếu nhập kho về
             </Button>
             <Button type="button" onClick={goPackaging} className="h-10 gap-2 bg-amber-500 font-bold text-white hover:bg-amber-600">
               <Package className="h-4 w-4" /> Tạo phiếu đóng gói
@@ -2194,21 +2294,74 @@ function InboundWorklist({ orders, products, suppliers, setActiveTab }) {
         </div>
       )}
 
-      <InboundBatchSlipDialog open={slipOpen} onOpenChange={setSlipOpen} batch={lastBatch} />
+      {/* Lịch sử nhập về — modal, in lại mẻ đã lưu */}
+      <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
+        <DialogContent className="max-h-[88vh] w-[95vw] max-w-3xl gap-0 overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-50 p-0 shadow-2xl">
+          <div className="flex items-center gap-3 border-b border-zinc-200 bg-white px-5 py-4">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
+              <HistoryIcon className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <DialogTitle className="text-lg font-black text-zinc-900">Lịch sử nhập về</DialogTitle>
+              <DialogDescription className="text-xs text-zinc-500">{batches.length} phiếu gần nhất · bấm “In lại” để in phiếu nhập kho về.</DialogDescription>
+            </div>
+          </div>
+
+          <div className="px-5 pt-4">
+            <div className="flex gap-1 rounded-xl bg-zinc-200/60 p-1">
+              {[
+                { key: "merged", label: "Phiếu gộp chung", count: mergedBatches.length },
+                { key: "solo", label: "Phiếu riêng", count: soloBatches.length },
+              ].map(t => {
+                const active = historyTab === t.key;
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => setHistoryTab(t.key)}
+                    className={cn(
+                      "flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-bold transition-all",
+                      active ? "bg-white text-indigo-600 shadow-sm ring-1 ring-black/5" : "text-zinc-500 hover:text-zinc-800"
+                    )}
+                  >
+                    {t.label}
+                    <span className={cn("rounded-full px-1.5 py-0.5 text-[10px] font-black", active ? "bg-indigo-100 text-indigo-700" : "bg-zinc-300/70 text-zinc-600")}>{t.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="px-4 pb-4 pt-3">
+            {renderBatchList(historyTab === "merged" ? mergedBatches : soloBatches)}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <InboundBatchSlipDialog open={slipOpen} onOpenChange={setSlipOpen} batch={printBatch} />
     </div>
   );
 }
 
 function InboundBatchSlipSheet({ batch }) {
-  const day = batch?.returned_at ? DateTime.fromFormat(batch.returned_at, "yyyy-MM-dd") : DateTime.now();
+  const parseDay = (v) => {
+    if (!v) return DateTime.now();
+    const ymd = DateTime.fromFormat(v, "yyyy-MM-dd");
+    return ymd.isValid ? ymd : DateTime.fromISO(v);
+  };
+  const day = parseDay(batch?.returned_at);
   const cell = "border border-black px-1.5 py-1";
-  const lines = (batch?.lines || []).flatMap(l => {
+  const batchLines = batch?.lines || [];
+  const lines = batchLines.flatMap(l => {
     const out = [];
     const order = [l.order_code, l.order_name].filter(Boolean).join(" - ");
     if (parseFloat(l.quantity_returned) > 0) out.push({ po: l.ticket_code, order, name: l.product_name, qty: parseFloat(l.quantity_returned) });
     if (parseFloat(l.accessory_quantity_returned) > 0) out.push({ po: l.ticket_code, order, name: `${l.product_name} (PK/Lỗi)`, qty: parseFloat(l.accessory_quantity_returned) });
     return out;
   });
+  const suppliers = [...new Set(batchLines.map(l => l.supplier_name).filter(Boolean))];
+  const supplierLabel = suppliers.join(", ") || "—";
+  const pos = [...new Set(batchLines.map(l => l.ticket_code).filter(Boolean))];
   const rowCount = Math.max(SLIP_MIN_ROWS, lines.length);
   return (
     <div className="bg-white text-black text-[12px] leading-snug" style={{ fontFamily: "'Times New Roman', Times, serif" }}>
@@ -2221,18 +2374,25 @@ function InboundBatchSlipSheet({ batch }) {
         <div className="text-right text-[10px] italic">
           <p>Mẫu số 02 - VT</p>
           <p>Ban hành theo QĐ số 15/2006/QĐ-BTC</p>
+          <p>ngày 20/03/2006 của BT BTC</p>
         </div>
       </div>
-      <p className="mt-4 text-center text-base font-bold uppercase">Phiếu nhập hàng mạ, sơn về (gộp)</p>
+
+      <p className="mt-4 text-center text-base font-bold uppercase">Phiếu nhập hàng mạ, sơn về</p>
       <p className="text-center italic">Ngày {day.toFormat("dd")} / {day.toFormat("MM")} / {day.toFormat("yyyy")}</p>
+
       <div className="mt-4 space-y-0.5">
+        <p>Người xuất hàng: {supplierLabel}</p>
         <p>Bộ phận: KHO TỔNG</p>
-        <p>Lý do: Nhập kho Cty PROSIMEX (gộp nhiều phiếu đi)</p>
+        <p>Lý do xuất kho: Nhập kho Cty PROSIMEX</p>
+        <p>Nhập kho tại: 22B Nguyễn Thị Chiên, ấp Cây Sộp, Tân An Hội, Củ Chi, TP.HCM</p>
+        <p className="font-bold">PO: {pos.join(", ") || "—"}</p>
       </div>
+
       <table className="mt-3 w-full border-collapse text-[11px]">
         <thead>
           <tr>
-            {["STT", "PHIẾU ĐI (PO)", "ĐƠN HÀNG", "TÊN HÀNG", "ĐVT", "SỐ LƯỢNG"].map(h => (
+            {["STT", "ĐƠN HÀNG VÀ PO", "TÊN HÀNG", "ĐVT", "SỐ LƯỢNG", "SỐ PCS"].map(h => (
               <th key={h} className={cn(cell, "text-center font-bold")}>{h}</th>
             ))}
           </tr>
@@ -2243,16 +2403,25 @@ function InboundBatchSlipSheet({ batch }) {
             return (
               <tr key={i} className="h-6">
                 <td className={cn(cell, "text-center")}>{i + 1}</td>
-                <td className={cell}>{r?.po || ""}</td>
-                <td className={cell}>{r?.order || ""}</td>
+                <td className={cell}>
+                  {r && (
+                    <>
+                      <span>{r.order}</span>
+                      {r.order && <br />}
+                      <span>PO: {r.po}</span>
+                    </>
+                  )}
+                </td>
                 <td className={cell}>{r?.name || ""}</td>
                 <td className={cn(cell, "text-center")}>{r ? "cái" : ""}</td>
                 <td className={cn(cell, "text-right")}>{r ? fmtSlipNum(r.qty, 0) : ""}</td>
+                <td className={cell}></td>
               </tr>
             );
           })}
         </tbody>
       </table>
+
       <div className="mt-6 flex justify-between text-center font-bold">
         <div className="w-1/3"><p>Thủ kho</p><div className="h-20" /></div>
         <div className="w-1/3"><p>Người nhận hàng</p><div className="h-20" /></div>
@@ -2280,7 +2449,7 @@ function InboundBatchSlipDialog({ open, onOpenChange, batch }) {
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="w-[90vw] max-w-[90vw] max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-200 bg-white shadow-xl">
           <DialogHeader>
-            <DialogTitle className="text-lg font-black text-zinc-900">Phiếu nhập về gộp</DialogTitle>
+            <DialogTitle className="text-lg font-black text-zinc-900">Phiếu nhập kho về</DialogTitle>
           </DialogHeader>
           <div className="rounded-xl border border-zinc-200 p-6">
             {batch && <InboundBatchSlipSheet batch={batch} />}

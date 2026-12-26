@@ -7,6 +7,7 @@ export {
   addReturnEntry,
   addReturnBatch,
   getPendingReturns,
+  getReturnBatches,
   updateReturnEntry,
   deleteReturnEntry,
   updateTicket,
