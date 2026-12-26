@@ -628,6 +628,164 @@ export const deleteReturnEntry = async (req, res) => {
   }
 };
 
+// Danh sách dòng hàng còn tồn (chờ nhập về) — gộp nhiều phiếu PLATING theo bộ lọc linh hoạt
+export const getPendingReturns = async (req, res) => {
+  try {
+    const { supplier_id, date_from, date_to, order_id, product_id, search } = req.query;
+    const params = [];
+    let where = "WHERE t.type = 'PLATING' AND t.deleted_at IS NULL";
+
+    if (supplier_id) { params.push(supplier_id); where += ` AND t.supplier_id = $${params.length}`; }
+    if (date_from) { params.push(date_from); where += ` AND t.dispatch_date >= $${params.length}`; }
+    if (date_to) { params.push(date_to); where += ` AND t.dispatch_date <= $${params.length}`; }
+    if (order_id) { params.push(order_id); where += ` AND i.order_id = $${params.length}`; }
+    if (product_id) { params.push(product_id); where += ` AND i.product_id = $${params.length}`; }
+    if (search) {
+      params.push(`%${search}%`);
+      const p = `$${params.length}`;
+      where += ` AND (t.ticket_code ILIKE ${p} OR p.name ILIKE ${p} OR o.name ILIKE ${p} OR o.order_code ILIKE ${p})`;
+    }
+
+    const query = `
+      SELECT
+        i.id AS ticket_item_id,
+        t.id AS ticket_id,
+        t.ticket_code,
+        t.dispatch_date,
+        t.supplier_id,
+        s.name AS supplier_name,
+        i.order_id,
+        o.order_code,
+        o.name AS order_name,
+        i.product_id,
+        p.name AS product_name,
+        i.processing_type,
+        i.quantity_out,
+        COALESCE(ra.total_returned, 0) AS total_returned,
+        (i.quantity_out - COALESCE(ra.total_returned, 0)) AS remaining
+      FROM outsourcing_ticket_items i
+      JOIN outsourcing_tickets t ON i.ticket_id = t.id
+      LEFT JOIN suppliers s ON t.supplier_id = s.id
+      LEFT JOIN products p ON i.product_id = p.id
+      LEFT JOIN orders o ON i.order_id = o.id
+      LEFT JOIN (
+        SELECT ticket_item_id, SUM(quantity_returned) AS total_returned
+        FROM outsourcing_returns
+        GROUP BY ticket_item_id
+      ) ra ON ra.ticket_item_id = i.id
+      ${where}
+        AND (i.quantity_out - COALESCE(ra.total_returned, 0)) > 0
+      ORDER BY o.name NULLS LAST, p.name NULLS LAST, t.dispatch_date NULLS LAST
+    `;
+    const result = await pool.query(query, params);
+    res.json(result.rows);
+  } catch (error) {
+    console.error("Get Pending Returns Error:", error);
+    res.status(500).json({ message: "Lỗi khi lấy danh sách chờ nhập về" });
+  }
+};
+
+// Nhập về gộp nhiều dòng (nhiều phiếu) trong 1 transaction
+export const addReturnBatch = async (req, res) => {
+  const { returned_at, lines } = req.body;
+  const created_by = req.user.id;
+
+  if (!Array.isArray(lines) || lines.length === 0) {
+    return res.status(400).json({ message: "Danh sách nhập về trống" });
+  }
+
+  // Validate trước khi mở transaction
+  for (let idx = 0; idx < lines.length; idx++) {
+    const l = lines[idx];
+    if (!l.ticket_item_id) {
+      return res.status(400).json({ message: `Dòng ${idx + 1}: thiếu ticket_item_id` });
+    }
+    const q = parseFloat(l.quantity_returned || 0);
+    const a = parseFloat(l.accessory_quantity_returned || 0);
+    if (q <= 0 && a <= 0) {
+      return res.status(400).json({ message: `Dòng ${idx + 1}: cần nhập ít nhất SL BP chính hoặc PK/lỗi` });
+    }
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const created = [];
+    const affectedTicketIds = new Set();
+
+    for (const l of lines) {
+      const itemRes = await client.query(
+        `SELECT ticket_id FROM outsourcing_ticket_items WHERE id = $1`,
+        [l.ticket_item_id]
+      );
+      if (itemRes.rowCount === 0) {
+        throw new Error(`Không tìm thấy dòng hàng (ticket_item_id: ${l.ticket_item_id})`);
+      }
+      const ticketId = itemRes.rows[0].ticket_id;
+      affectedTicketIds.add(ticketId);
+
+      const insertRes = await client.query(
+        `INSERT INTO outsourcing_returns
+          (ticket_item_id, quantity_returned, accessory_quantity_returned, gross_weight, pallet_weight, net_weight, missing_weight, notes, created_by, returned_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::timestamp, CURRENT_TIMESTAMP)) RETURNING *`,
+        [
+          l.ticket_item_id,
+          l.quantity_returned || 0,
+          l.accessory_quantity_returned || 0,
+          l.gross_weight || null,
+          l.pallet_weight || null,
+          l.net_weight || null,
+          l.missing_weight || null,
+          l.notes || null,
+          created_by,
+          returned_at || null,
+        ]
+      );
+      created.push({ ...insertRes.rows[0], ticket_id: ticketId });
+    }
+
+    // Cập nhật lại status cho từng phiếu bị ảnh hưởng + ghi audit
+    for (const ticketId of affectedTicketIds) {
+      const checkRes = await client.query(
+        `SELECT
+          (SELECT COALESCE(SUM(quantity_out), 0) FROM outsourcing_ticket_items WHERE ticket_id = $1) as quantity_out,
+          (SELECT COALESCE(SUM(r.quantity_returned), 0)
+           FROM outsourcing_returns r
+           JOIN outsourcing_ticket_items i ON r.ticket_item_id = i.id
+           WHERE i.ticket_id = $1) as total_returned`,
+        [ticketId]
+      );
+      const { quantity_out, total_returned } = checkRes.rows[0];
+      let newStatus = 'PENDING';
+      if (parseFloat(total_returned) >= parseFloat(quantity_out) && parseFloat(quantity_out) > 0) {
+        newStatus = 'COMPLETED';
+      } else if (parseFloat(total_returned) > 0) {
+        newStatus = 'PARTIAL';
+      }
+      await client.query(
+        "UPDATE outsourcing_tickets SET status = $1, updated_at = CURRENT_TIMESTAMP, modified_by = $3 WHERE id = $2",
+        [newStatus, ticketId, created_by]
+      );
+
+      const ticketReturns = created.filter(r => r.ticket_id === ticketId);
+      await client.query(
+        `INSERT INTO audit_logs (user_id, action, entity, entity_id, after_data) VALUES ($1, 'CREATE', 'OutsourcingReturn', $2, $3)`,
+        [created_by, ticketId, JSON.stringify(ticketReturns)]
+      );
+    }
+
+    await client.query("COMMIT");
+    res.status(201).json({ created, count: created.length, affected_tickets: affectedTicketIds.size });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    console.error("Add Return Batch Error:", error);
+    res.status(400).json({ message: error.message || "Lỗi khi nhập về gộp" });
+  } finally {
+    client.release();
+  }
+};
+
 // Xóa phiếu gia công
 export const deleteTicket = async (req, res) => {
   const client = await pool.connect();

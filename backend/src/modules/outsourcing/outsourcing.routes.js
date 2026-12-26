@@ -6,6 +6,8 @@ import {
   getRemainingQuantity,
   createTicket,
   addReturnEntry,
+  addReturnBatch,
+  getPendingReturns,
   updateReturnEntry,
   deleteReturnEntry,
   updateTicket,
@@ -25,6 +27,8 @@ router.use(verifyToken);
 
 // API Endpoints
 router.get("/remaining-quantity", authorize(["ADMIN", "PLANNER", "MANAGER"], 'outsourcing:read'), getRemainingQuantity);
+router.get("/pending-returns", authorize(["ADMIN", "PLANNER", "MANAGER"], 'outsourcing:read'), getPendingReturns);
+router.post("/returns/batch", authorize(["ADMIN", "PLANNER", "MANAGER"], 'outsourcing:create'), addReturnBatch);
 router.get("/", authorize(["ADMIN", "PLANNER", "MANAGER"], 'outsourcing:read'), getTickets);
 router.get("/export-detailed", authorize(["ADMIN", "PLANNER", "MANAGER"], 'outsourcing:read'), exportDetailedItems);
 router.post("/", authorize(["ADMIN", "PLANNER", "MANAGER"], 'outsourcing:create'), createTicket);

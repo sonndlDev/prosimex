@@ -5,6 +5,8 @@ export {
   getTicketByCode,
   createTicket,
   addReturnEntry,
+  addReturnBatch,
+  getPendingReturns,
   updateReturnEntry,
   deleteReturnEntry,
   updateTicket,

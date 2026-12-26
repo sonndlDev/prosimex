@@ -23,6 +23,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetDescription,
+  SheetFooter,
+} from "@/components/ui/sheet";
+import { Textarea } from "@/components/ui/textarea";
 // Alert dialog component not present; use Dialog for confirmations
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -90,10 +99,10 @@ export default function OutsourcingPage() {
 
         <div className="flex-1 min-w-0">
           <TabsContent value="plating" className="mt-0 outline-none animate-in fade-in slide-in-from-bottom-2 duration-500">
-            <OutsourcingContent type="PLATING" />
+            <OutsourcingContent type="PLATING" setActiveTab={setActiveTab} />
           </TabsContent>
           <TabsContent value="packaging" className="mt-0 outline-none animate-in fade-in slide-in-from-bottom-2 duration-500">
-            <OutsourcingContent type="PACKAGING" />
+            <OutsourcingContent type="PACKAGING" setActiveTab={setActiveTab} />
           </TabsContent>
         </div>
       </Tabs>
@@ -101,7 +110,7 @@ export default function OutsourcingPage() {
   );
 }
 
-function OutsourcingContent({ type }) {
+function OutsourcingContent({ type, setActiveTab }) {
   // Keyed per type: PLATING has an "in" sub-tab that PACKAGING does not, so a shared key could leave an invalid tab after switching
   const [subTab, setSubTab] = useUrlState(`${type.toLowerCase()}SubTab`, "history");
   const [orders, setOrders] = useState([]);
@@ -111,6 +120,16 @@ function OutsourcingContent({ type }) {
   useEffect(() => {
     fetchData();
   }, []);
+
+  // Nhận bàn giao từ "Nhập về gộp": nếu có dữ liệu chờ đóng gói, tự mở tab SL Đóng gói
+  useEffect(() => {
+    if (type === "PACKAGING") {
+      try {
+        if (sessionStorage.getItem("outsourcing_packaging_prefill")) setSubTab("out");
+      } catch { /* ignore */ }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [type]);
 
   const fetchData = async () => {
     try {
@@ -165,7 +184,7 @@ function OutsourcingContent({ type }) {
 
       <CardContent className="p-6 md:p-8">
         {subTab === "out" && <OutboundTicketForm type={type} orders={orders} products={products} suppliers={suppliers} />}
-        {subTab === "in" && type !== 'PACKAGING' && <InboundTicketForm type={type} />}
+        {subTab === "in" && type !== 'PACKAGING' && <InboundTab type={type} orders={orders} products={products} suppliers={suppliers} setActiveTab={setActiveTab} />}
         {subTab === "history" && <OutsourcingHistory type={type} orders={orders} products={products} suppliers={suppliers} />}
       </CardContent>
     </Card>
@@ -330,7 +349,6 @@ const getProductOrderQty = (orders, orderId, productId) => {
 };
 
 const PROCESSING_TYPES = ["Xi", "Mạ", "Sơn", "Ly tâm"];
-const QTY_TOLERANCE = 1.03;
 
 const createEmptyItem = () => ({
   id: Date.now() + Math.floor(Math.random() * 100000),
@@ -399,8 +417,36 @@ function OutboundTicketForm({ type, orders, products, suppliers }) {
     }
   });
 
-  const [formData, setFormData] = useState(() => savedDraft?.formData || createDefaultForm());
-  const [items, setItems] = useState(() => savedDraft?.items || [createEmptyItem()]);
+  // Dữ liệu điền sẵn khi bàn giao từ "Nhập về gộp" (chỉ cho Đóng gói)
+  const [packagingPrefill] = useState(() => {
+    if (type !== "PACKAGING") return null;
+    try {
+      const p = JSON.parse(sessionStorage.getItem("outsourcing_packaging_prefill") || "null");
+      if (Array.isArray(p) && p.length > 0) {
+        sessionStorage.removeItem("outsourcing_packaging_prefill");
+        return p;
+      }
+    } catch { /* ignore */ }
+    return null;
+  });
+
+  const [formData, setFormData] = useState(() => ({
+    ...(savedDraft?.formData || createDefaultForm()),
+    dispatch_date: DateTime.now().toFormat("yyyy-MM-dd"),
+  }));
+  const [items, setItems] = useState(() => {
+    if (packagingPrefill) {
+      return packagingPrefill.map(p => ({
+        ...createEmptyItem(),
+        order_id: String(p.order_id || ""),
+        product_id: String(p.product_id || ""),
+        order_quantity: p.order_quantity != null ? String(p.order_quantity) : "",
+        quantity_out: p.quantity_out != null ? String(p.quantity_out) : "",
+        output_kind: "main",
+      }));
+    }
+    return savedDraft?.items || [createEmptyItem()];
+  });
   const [loading, setLoading] = useState(false);
   const [createdTicket, setCreatedTicket] = useState(null);
   const [remainingQuantities, setRemainingQuantities] = useState({});
@@ -441,13 +487,6 @@ function OutboundTicketForm({ type, orders, products, suppliers }) {
       if (field === "accessory_quantity" && value) {
         next.quantity_out = "";
         next.output_kind = "accessory";
-      }
-      if (field === "quantity_out" && value && next.order_quantity) {
-        const maxAllowed = Math.floor(parseFloat(next.order_quantity) * QTY_TOLERANCE);
-        if (parseFloat(value) > maxAllowed) {
-          toast.warning(`SL Xuất BP chính tối đa là ${maxAllowed} (SL Order ${next.order_quantity} + 3%)`);
-          next.quantity_out = String(maxAllowed);
-        }
       }
       return next;
     }));
@@ -674,7 +713,7 @@ function OutboundTicketForm({ type, orders, products, suppliers }) {
     const orderQty = parseFloat(item.order_quantity) || 0;
     const outQty = parseFloat(getOutputValue(item)) || 0;
     const ratio = orderQty > 0 ? outQty / orderQty : 0;
-    const toneClass = ratio > QTY_TOLERANCE ? "bg-red-500" : ratio > 1 ? "bg-amber-500" : "bg-emerald-500";
+    const toneClass = ratio > 1 ? "bg-amber-500" : "bg-emerald-500";
     const hasAutoQty = !!item.order_id && !!item.product_id && getProductOrderQty(orders, item.order_id, item.product_id) != null;
     const productOptions = item.order_id ? (findOrderById(orders, item.order_id)?.products || []) : products;
 
@@ -819,17 +858,9 @@ function OutboundTicketForm({ type, orders, products, suppliers }) {
                     <div className="relative h-2.5 rounded-full bg-zinc-200 overflow-hidden">
                       <div
                         className={cn("h-full rounded-full transition-all duration-300", toneClass)}
-                        style={{ width: `${Math.min(ratio / QTY_TOLERANCE, 1) * 100}%` }}
+                        style={{ width: `${Math.min(ratio, 1) * 100}%` }}
                       />
-                      {orderQty > 0 && (
-                        <div
-                          className="absolute top-0 bottom-0 w-px bg-zinc-700/60"
-                          style={{ left: `${(1 / QTY_TOLERANCE) * 100}%` }}
-                          title="Mức 100% SL Order"
-                        />
-                      )}
                     </div>
-                    <p className="text-[10px] text-zinc-400">Vạch đen = 100% SL Order, tối đa 103%.</p>
                   </div>
                 </div>
               </div>
@@ -1720,6 +1751,552 @@ function InboundTicketForm({ type }) {
   );
 }
 
+// Tab "Phiếu về": 2 chế độ — Nhập về gộp (worklist) và Nhập theo mã phiếu (cũ).
+function InboundTab({ type, orders, products, suppliers, setActiveTab }) {
+  const [mode, setMode] = useUrlState(`${type.toLowerCase()}InMode`, "single");
+  const tabs = [
+    { value: "single", label: "Nhập theo mã phiếu", Icon: Search },
+    { value: "batch", label: "Nhập chung phiếu", Icon: ListChecks },
+  ];
+  return (
+    <div className="space-y-5">
+      <div className="inline-flex rounded-xl border border-zinc-200 bg-zinc-100 p-1">
+        {tabs.map(({ value, label, Icon }) => (
+          <button
+            key={value}
+            type="button"
+            onClick={() => setMode(value)}
+            className={cn(
+              "flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-black transition-all",
+              mode === value ? "bg-white text-indigo-600 shadow-sm" : "text-zinc-500 hover:text-zinc-700"
+            )}
+          >
+            <Icon className="h-3.5 w-3.5" /> {label}
+          </button>
+        ))}
+      </div>
+      {mode === "batch"
+        ? <InboundWorklist orders={orders} products={products} suppliers={suppliers} setActiveTab={setActiveTab} />
+        : <InboundTicketForm type={type} />}
+    </div>
+  );
+}
+
+// ============ NHẬP VỀ GỘP (Consolidated Inbound) ============
+// Bảng worklist: gộp mọi dòng hàng còn tồn trên nhiều phiếu đi, nhập về 1 lần.
+function InboundWorklist({ orders, products, suppliers, setActiveTab }) {
+  const today = DateTime.now().toFormat("yyyy-MM-dd");
+  const emptyFilters = { supplier_id: "", date_from: "", date_to: "", order_id: "", product_id: "", search: "" };
+  const [filters, setFilters] = useState(emptyFilters);
+  const [rows, setRows] = useState([]);
+  const [drafts, setDrafts] = useState({}); // ticket_item_id -> { quantity_returned, accessory_quantity_returned }
+  const [returnedAt, setReturnedAt] = useState(today);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [lastBatch, setLastBatch] = useState(null);
+  const [slipOpen, setSlipOpen] = useState(false);
+  const [detailId, setDetailId] = useState(null); // ticket_item_id đang mở drawer chi tiết (KG/Ghi chú)
+
+  const setFilter = (key, value) => setFilters(prev => ({ ...prev, [key]: value }));
+
+  const loadPending = async () => {
+    setLoading(true);
+    try {
+      const params = {};
+      Object.entries(filters).forEach(([k, v]) => { if (v) params[k] = v; });
+      const data = await outsourcingService.getPendingReturns(params);
+      setRows(Array.isArray(data) ? data : []);
+    } catch {
+      toast.error("Lỗi khi tải danh sách chờ nhập về");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadPending();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filters.supplier_id, filters.date_from, filters.date_to, filters.order_id, filters.product_id, filters.search]);
+
+  const setDraft = (id, field, value) => setDrafts(prev => {
+    const cur = { ...prev[id], [field]: value };
+    if (field === "gross_weight" || field === "pallet_weight") {
+      const g = parseFloat(cur.gross_weight || 0);
+      const p = parseFloat(cur.pallet_weight || 0);
+      cur.net_weight = (cur.gross_weight || cur.pallet_weight) ? (g - p).toFixed(2) : "";
+    }
+    return { ...prev, [id]: cur };
+  });
+  const intRemaining = (v) => String(Math.round(Number(v) || 0));
+  const fillRemaining = (row) => setDraft(row.ticket_item_id, "quantity_returned", intRemaining(row.remaining));
+  const fillAll = () => setDrafts(prev => {
+    const next = { ...prev };
+    rows.forEach(r => { next[r.ticket_item_id] = { ...next[r.ticket_item_id], quantity_returned: intRemaining(r.remaining) }; });
+    return next;
+  });
+  const clearDrafts = () => setDrafts({});
+
+  const selectedLines = rows.map(r => {
+    const d = drafts[r.ticket_item_id] || {};
+    const q = parseFloat(d.quantity_returned || 0) || 0;
+    const a = parseFloat(d.accessory_quantity_returned || 0) || 0;
+    if (q <= 0 && a <= 0) return null;
+    return { row: r, quantity_returned: q, accessory_quantity_returned: a, draft: d };
+  }).filter(Boolean);
+
+  const totalMain = selectedLines.reduce((s, l) => s + l.quantity_returned, 0);
+  const totalAccessory = selectedLines.reduce((s, l) => s + l.accessory_quantity_returned, 0);
+  const totalNetKg = selectedLines.reduce((s, l) => s + (parseFloat(l.draft.net_weight || 0) || 0), 0);
+  const ticketCount = new Set(selectedLines.map(l => l.row.ticket_id)).size;
+  const hasExtras = (d) => !!(d && (d.gross_weight || d.pallet_weight || d.missing_weight || d.notes));
+  const detailRow = detailId != null ? rows.find(r => r.ticket_item_id === detailId) : null;
+  const detailDraft = detailRow ? (drafts[detailRow.ticket_item_id] || {}) : {};
+  const clearLine = (id) => setDrafts(prev => { const n = { ...prev }; delete n[id]; return n; });
+
+  const save = async () => {
+    if (selectedLines.length === 0) { toast.warning("Chưa nhập SL về cho dòng nào"); return; }
+    setSaving(true);
+    try {
+      const lines = selectedLines.map(l => ({
+        ticket_item_id: l.row.ticket_item_id,
+        quantity_returned: l.quantity_returned,
+        accessory_quantity_returned: l.accessory_quantity_returned,
+        gross_weight: l.draft.gross_weight || null,
+        pallet_weight: l.draft.pallet_weight || null,
+        net_weight: l.draft.net_weight || null,
+        missing_weight: l.draft.missing_weight || null,
+        notes: l.draft.notes || null,
+      }));
+      await outsourcingService.addReturnBatch({ returned_at: returnedAt, lines });
+      toast.success(`Đã nhập về ${lines.length} dòng từ ${new Set(selectedLines.map(l => l.row.ticket_id)).size} phiếu`);
+      setLastBatch({
+        returned_at: returnedAt,
+        lines: selectedLines.map(l => ({ ...l.row, quantity_returned: l.quantity_returned, accessory_quantity_returned: l.accessory_quantity_returned })),
+      });
+      setDrafts({});
+      loadPending();
+    } catch (e) {
+      toast.error(e?.response?.data?.message || "Lỗi khi lưu nhập về");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const goPackaging = () => {
+    if (!lastBatch) return;
+    const map = new Map();
+    lastBatch.lines.forEach(l => {
+      if (!(l.quantity_returned > 0)) return;
+      const key = `${l.order_id}__${l.product_id}`;
+      const cur = map.get(key) || {
+        order_id: l.order_id, product_id: l.product_id,
+        order_code: l.order_code, order_name: l.order_name, product_name: l.product_name,
+        quantity_out: 0,
+      };
+      cur.quantity_out += l.quantity_returned;
+      map.set(key, cur);
+    });
+    const prefill = Array.from(map.values());
+    if (prefill.length === 0) { toast.warning("Không có SL BP chính để đóng gói"); return; }
+    try { sessionStorage.setItem("outsourcing_packaging_prefill", JSON.stringify(prefill)); } catch { /* ignore */ }
+    setActiveTab?.("packaging");
+    toast.info("Đã nạp SL sang tab Đóng gói — mở 'SL Đóng gói' để kiểm tra & lưu");
+  };
+
+  const th = "px-2 py-2 text-[10px] font-black uppercase tracking-wider text-zinc-500 whitespace-nowrap";
+  const td = "px-2 py-1.5 text-xs text-zinc-700 whitespace-nowrap";
+
+  return (
+    <div className="space-y-5">
+      {/* Thanh lọc */}
+      <div className="rounded-2xl border border-zinc-200 bg-zinc-50/60 p-4">
+        <div className="mb-3 flex items-center gap-2 text-xs font-black uppercase tracking-widest text-zinc-500">
+          <Filter className="h-4 w-4" /> Bộ lọc lô chờ về
+        </div>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3 lg:grid-cols-6">
+          <div className="space-y-1">
+            <Label className="text-[10px] font-bold uppercase text-zinc-500">Nhà cung cấp</Label>
+            <SupplierSelect value={filters.supplier_id} onChange={v => setFilter("supplier_id", v)} suppliers={suppliers} />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-[10px] font-bold uppercase text-zinc-500">Từ ngày (xuất)</Label>
+            <PremiumDatePicker date={filters.date_from} onSelect={d => setFilter("date_from", d)} placeholder="Từ ngày" />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-[10px] font-bold uppercase text-zinc-500">Đến ngày (xuất)</Label>
+            <PremiumDatePicker date={filters.date_to} onSelect={d => setFilter("date_to", d)} placeholder="Đến ngày" />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-[10px] font-bold uppercase text-zinc-500">Đơn hàng</Label>
+            <OrderSelect value={filters.order_id} onChange={v => setFilter("order_id", v)} orders={orders} />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-[10px] font-bold uppercase text-zinc-500">Mã hàng</Label>
+            <ProductSelect value={filters.product_id} onChange={v => setFilter("product_id", v)} products={products} />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-[10px] font-bold uppercase text-zinc-500">Tìm (mã phiếu/đơn/hàng)</Label>
+            <Input value={filters.search} onChange={e => setFilter("search", e.target.value)} placeholder="Nhập để tìm…" className="h-10" />
+          </div>
+        </div>
+        <div className="mt-3 flex items-center gap-3">
+          <Button type="button" variant="ghost" onClick={() => setFilters(emptyFilters)} className="h-8 gap-1.5 text-xs font-bold text-zinc-500 hover:text-red-600">
+            <RotateCcw className="h-3.5 w-3.5" /> Xóa lọc
+          </Button>
+          <span className="text-xs font-bold text-zinc-400">{loading ? "Đang tải…" : `${rows.length} dòng còn tồn`}</span>
+        </div>
+      </div>
+
+      {/* Thanh công cụ nhập về */}
+      <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-zinc-200 bg-white px-4 py-3">
+        <div className="flex items-center gap-2">
+          <Label className="text-[10px] font-bold uppercase text-zinc-500">Ngày về</Label>
+          <PremiumDatePicker date={returnedAt} onSelect={d => setReturnedAt(d || today)} placeholder="Ngày về" />
+        </div>
+        <div className="h-6 w-px bg-zinc-200" />
+        <Button type="button" variant="outline" onClick={fillAll} disabled={rows.length === 0} className="h-10 gap-1.5 font-bold">
+          <ListChecks className="h-4 w-4" /> Tự động điền tất cả
+        </Button>
+        {Object.keys(drafts).length > 0 && (
+          <Button type="button" variant="ghost" onClick={clearDrafts} className="h-10 gap-1.5 font-bold text-zinc-500 hover:text-red-600">
+            <X className="h-4 w-4" /> Bỏ nhập
+          </Button>
+        )}
+        <span className="ml-auto text-xs font-bold text-zinc-400">{rows.length} dòng còn tồn</span>
+      </div>
+
+      {/* Bảng worklist */}
+      <div className="overflow-x-auto rounded-2xl border border-zinc-200">
+        <table className="w-full border-collapse">
+          <thead className="bg-zinc-50">
+            <tr className="border-b border-zinc-200 text-left">
+              <th className={th}>Phiếu đi</th>
+              <th className={th}>Ngày</th>
+              <th className={th}>NCC</th>
+              <th className={th}>Đơn</th>
+              <th className={th}>Mã hàng</th>
+              <th className={th}>Loại</th>
+              <th className={cn(th, "text-right")}>Đã xuất</th>
+              <th className={cn(th, "text-right")}>Đã về</th>
+              <th className={cn(th, "text-right")}>Còn lại</th>
+              <th className={cn(th, "text-right")}>SL về</th>
+              <th className={cn(th, "text-right")}>PK/lỗi</th>
+              <th className={cn(th, "text-center")}>Chi tiết</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 && !loading && (
+              <tr><td colSpan={12} className="px-4 py-10 text-center text-sm font-bold text-zinc-400">Không có lô nào chờ về</td></tr>
+            )}
+            {rows.map(r => {
+              const d = drafts[r.ticket_item_id] || {};
+              const over = parseFloat(d.quantity_returned || 0) > parseFloat(r.remaining);
+              const hasDraft = !!(d.quantity_returned || d.accessory_quantity_returned || hasExtras(d));
+              const extras = hasExtras(d);
+              return (
+                <tr
+                  key={r.ticket_item_id}
+                  className={cn("border-b border-zinc-100 transition-colors", hasDraft ? "bg-indigo-50/50" : "hover:bg-indigo-50/30")}
+                >
+                  <td className={cn(td, "font-bold text-indigo-700")}>{r.ticket_code}</td>
+                  <td className={td}>{r.dispatch_date ? DateTime.fromISO(r.dispatch_date).toFormat("dd/MM/yyyy") : "—"}</td>
+                  <td className={td}>{r.supplier_name || "—"}</td>
+                  <td className={td}>{[r.order_code, r.order_name].filter(Boolean).join(" - ") || "—"}</td>
+                  <td className={cn(td, "font-semibold text-zinc-900")}>{r.product_name}</td>
+                  <td className={td}>{r.processing_type || "—"}</td>
+                  <td className={cn(td, "text-right tabular-nums")}>{Number(r.quantity_out)}</td>
+                  <td className={cn(td, "text-right tabular-nums text-indigo-600")}>{Number(r.total_returned)}</td>
+                  <td className={cn(td, "text-right font-black tabular-nums text-orange-600")}>{Number(r.remaining)}</td>
+                  <td className={cn(td, "text-right")}>
+                    <div className="flex items-center justify-end gap-1">
+                      <Input
+                        type="number" min="0" step="1" placeholder="0"
+                        value={d.quantity_returned || ""}
+                        onChange={e => setDraft(r.ticket_item_id, "quantity_returned", e.target.value.replace(/[.,].*$/, ""))}
+                        className={cn("h-9 w-20 text-right font-bold", over && "border-red-400 text-red-600")}
+                      />
+                      <Button type="button" variant="ghost" size="sm" onClick={() => fillRemaining(r)} title="Điền tự động" className="h-9 px-2 text-[10px] font-bold text-indigo-600 hover:bg-indigo-100">
+                        Tự động
+                      </Button>
+                    </div>
+                  </td>
+                  <td className={cn(td, "text-right")}>
+                    <Input
+                      type="number" min="0" step="0.01" placeholder="0"
+                      value={d.accessory_quantity_returned || ""}
+                      onChange={e => setDraft(r.ticket_item_id, "accessory_quantity_returned", e.target.value)}
+                      className="h-9 w-20 text-right font-bold border-amber-200"
+                    />
+                  </td>
+                  <td className={cn(td, "text-center")}>
+                    <Button
+                      type="button" variant="outline" size="icon"
+                      onClick={() => setDetailId(r.ticket_item_id)}
+                      title="Nhập KG / Ghi chú"
+                      className={cn("relative h-9 w-9", extras ? "border-indigo-300 text-indigo-700" : "text-zinc-500")}
+                    >
+                      <Edit className="h-4 w-4" />
+                      {extras && <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-white bg-indigo-500" />}
+                    </Button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Thanh lưu dính đáy — chỉ hiện khi đã nhập ≥ 1 dòng */}
+      {selectedLines.length > 0 && (
+        <div className="sticky bottom-3 z-30 rounded-2xl border border-indigo-200 bg-white/95 p-3 shadow-xl ring-1 ring-black/5 backdrop-blur">
+          <div className="flex items-center justify-between gap-3 border-b border-zinc-100 pb-2">
+            <p className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-indigo-700">
+              <PackageCheck className="h-4 w-4" /> Sẽ lưu {selectedLines.length} dòng
+              <span className="font-bold text-zinc-400">· Ngày về {DateTime.fromISO(returnedAt).toFormat("dd/MM/yyyy")}</span>
+            </p>
+            <Button type="button" variant="ghost" size="sm" onClick={clearDrafts} className="h-7 gap-1 text-[11px] font-bold text-zinc-400 hover:text-red-600">
+              <X className="h-3.5 w-3.5" /> Bỏ tất cả
+            </Button>
+          </div>
+
+          <div className="max-h-44 overflow-y-auto py-2">
+            <div className="flex flex-col gap-1.5">
+              {selectedLines.map(l => (
+                <div key={l.row.ticket_item_id} className="flex items-center gap-2 rounded-lg bg-zinc-50 px-2.5 py-1.5 text-xs">
+                  <span className="font-bold text-indigo-700">{l.row.ticket_code}</span>
+                  <span className="font-semibold text-zinc-900">{l.row.product_name}</span>
+                  {l.quantity_returned > 0 && <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-bold text-indigo-700">về {l.quantity_returned}</span>}
+                  {l.accessory_quantity_returned > 0 && <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-700">pk/lỗi {l.accessory_quantity_returned}</span>}
+                  {hasExtras(l.draft) && <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-bold text-emerald-700">KG {l.draft.net_weight || "—"}</span>}
+                  {parseFloat(l.quantity_returned) > parseFloat(l.row.remaining) && <span className="font-bold text-red-600">vượt còn lại ({Number(l.row.remaining)})</span>}
+                  <button type="button" onClick={() => clearLine(l.row.ticket_item_id)} title="Bỏ dòng này" className="ml-auto rounded p-0.5 text-zinc-400 hover:bg-red-50 hover:text-red-600">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 pt-2">
+            <span className="text-xs font-bold text-zinc-600">
+              <b className="text-zinc-900">{selectedLines.length}</b> dòng · <b className="text-zinc-900">{ticketCount}</b> phiếu · Σ về <b className="text-indigo-600">{fmtNum(totalMain)}</b> · Σ PK/lỗi <b className="text-amber-600">{fmtNum(totalAccessory)}</b> · Σ KG <b className="text-emerald-600">{fmtNum(totalNetKg)}</b>
+            </span>
+            <Button type="button" onClick={save} disabled={saving} className="h-11 gap-2 bg-indigo-600 px-6 font-black text-white hover:bg-indigo-700">
+              <PackageCheck className="h-4 w-4" /> {saving ? "Đang lưu…" : "Lưu nhập về"}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Drawer chi tiết KG / Ghi chú cho 1 dòng */}
+      <Sheet open={detailId != null} onOpenChange={(o) => { if (!o) setDetailId(null); }}>
+        <SheetContent side="right" className="w-full sm:max-w-md">
+          {detailRow && (() => {
+            const over = parseFloat(detailDraft.quantity_returned || 0) > parseFloat(detailRow.remaining);
+            const id = detailRow.ticket_item_id;
+            const fieldLabel = "text-[10px] font-bold uppercase tracking-wide text-zinc-500";
+            return (
+              <>
+                <SheetHeader className="border-b border-zinc-100">
+                  <SheetTitle className="flex items-center gap-2">
+                    <span className="font-bold text-indigo-700">{detailRow.ticket_code}</span>
+                    <span className="text-zinc-400">·</span>
+                    <span>{detailRow.product_name}</span>
+                  </SheetTitle>
+                  <SheetDescription>
+                    {[detailRow.order_code, detailRow.order_name].filter(Boolean).join(" - ") || "—"} · {detailRow.supplier_name || "—"}
+                  </SheetDescription>
+                  <div className="mt-1 flex items-center gap-2 text-xs">
+                    <span className="rounded-full bg-zinc-100 px-2.5 py-1 font-bold text-zinc-600">Đã xuất {Number(detailRow.quantity_out)}</span>
+                    <span className="rounded-full bg-orange-100 px-2.5 py-1 font-bold text-orange-700">Còn lại {Number(detailRow.remaining)}</span>
+                  </div>
+                </SheetHeader>
+
+                <div className="flex flex-col gap-4 px-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className={fieldLabel}>SL về</Label>
+                      <div className="flex items-center gap-1.5">
+                        <Input type="number" min="0" step="1" placeholder="0"
+                          value={detailDraft.quantity_returned || ""}
+                          onChange={e => setDraft(id, "quantity_returned", e.target.value.replace(/[.,].*$/, ""))}
+                          className={cn("h-10 text-right font-bold", over && "border-red-400 text-red-600")} />
+                        <Button type="button" variant="outline" size="sm" onClick={() => fillRemaining(detailRow)} className="h-10 whitespace-nowrap px-2 text-[11px] font-bold text-indigo-600">
+                          = còn lại
+                        </Button>
+                      </div>
+                      {over && <p className="text-[10px] font-bold text-red-600">Vượt còn lại ({Number(detailRow.remaining)})</p>}
+                    </div>
+                    <div className="space-y-1">
+                      <Label className={fieldLabel}>PK / Lỗi</Label>
+                      <Input type="number" min="0" step="0.01" placeholder="0"
+                        value={detailDraft.accessory_quantity_returned || ""}
+                        onChange={e => setDraft(id, "accessory_quantity_returned", e.target.value)}
+                        className="h-10 text-right font-bold border-amber-200" />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 rounded-xl bg-zinc-50 p-3">
+                    <div className="space-y-1">
+                      <Label className={fieldLabel}>Gross (kg)</Label>
+                      <Input type="number" step="0.01" placeholder="0.00" value={detailDraft.gross_weight || ""} onChange={e => setDraft(id, "gross_weight", e.target.value)} className="h-10" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className={fieldLabel}>Pallet (kg)</Label>
+                      <Input type="number" step="0.01" placeholder="0.00" value={detailDraft.pallet_weight || ""} onChange={e => setDraft(id, "pallet_weight", e.target.value)} className="h-10" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className={fieldLabel}>Net (kg)</Label>
+                      <Input type="number" readOnly value={detailDraft.net_weight || ""} placeholder="0.00" className="h-10 bg-zinc-100 font-bold" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className={fieldLabel}>KG thiếu/thừa</Label>
+                      <Input type="number" step="0.01" placeholder="0.00" value={detailDraft.missing_weight || ""} onChange={e => setDraft(id, "missing_weight", e.target.value)} className="h-10" />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label className={fieldLabel}>Ghi chú</Label>
+                    <Textarea rows={3} placeholder="Ghi chú…" value={detailDraft.notes || ""} onChange={e => setDraft(id, "notes", e.target.value)} />
+                  </div>
+                </div>
+
+                <SheetFooter>
+                  {hasExtras(detailDraft) && (
+                    <Button type="button" variant="ghost" onClick={() => { ["gross_weight","pallet_weight","net_weight","missing_weight","notes"].forEach(k => setDraft(id, k, "")); }} className="gap-1.5 font-bold text-zinc-500 hover:text-red-600">
+                      <RotateCcw className="h-4 w-4" /> Xóa KG/ghi chú
+                    </Button>
+                  )}
+                  <Button type="button" onClick={() => setDetailId(null)} className="gap-2 bg-indigo-600 font-bold text-white hover:bg-indigo-700">
+                    <Check className="h-4 w-4" /> Xong
+                  </Button>
+                </SheetFooter>
+              </>
+            );
+          })()}
+        </SheetContent>
+      </Sheet>
+
+      {/* Sau khi lưu: in phiếu gộp + tạo đóng gói */}
+      {lastBatch && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4">
+          <div className="flex items-center gap-2 text-sm font-bold text-emerald-800">
+            <CheckCircle2 className="h-5 w-5" /> Đã nhập về {lastBatch.lines.length} dòng ngày {DateTime.fromFormat(lastBatch.returned_at, "yyyy-MM-dd").toFormat("dd/MM/yyyy")}.
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" onClick={() => setSlipOpen(true)} className="h-10 gap-2 font-bold">
+              <Printer className="h-4 w-4" /> In phiếu nhập về gộp
+            </Button>
+            <Button type="button" onClick={goPackaging} className="h-10 gap-2 bg-amber-500 font-bold text-white hover:bg-amber-600">
+              <Package className="h-4 w-4" /> Tạo phiếu đóng gói
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <InboundBatchSlipDialog open={slipOpen} onOpenChange={setSlipOpen} batch={lastBatch} />
+    </div>
+  );
+}
+
+function InboundBatchSlipSheet({ batch }) {
+  const day = batch?.returned_at ? DateTime.fromFormat(batch.returned_at, "yyyy-MM-dd") : DateTime.now();
+  const cell = "border border-black px-1.5 py-1";
+  const lines = (batch?.lines || []).flatMap(l => {
+    const out = [];
+    const order = [l.order_code, l.order_name].filter(Boolean).join(" - ");
+    if (parseFloat(l.quantity_returned) > 0) out.push({ po: l.ticket_code, order, name: l.product_name, qty: parseFloat(l.quantity_returned) });
+    if (parseFloat(l.accessory_quantity_returned) > 0) out.push({ po: l.ticket_code, order, name: `${l.product_name} (PK/Lỗi)`, qty: parseFloat(l.accessory_quantity_returned) });
+    return out;
+  });
+  const rowCount = Math.max(SLIP_MIN_ROWS, lines.length);
+  return (
+    <div className="bg-white text-black text-[12px] leading-snug" style={{ fontFamily: "'Times New Roman', Times, serif" }}>
+      <div className="flex justify-between gap-6">
+        <div>
+          <p className="font-bold">Công ty CP gia công cơ khí Prosimex</p>
+          <p>22B, Nguyễn Thị Chiên, ấp Cây Sộp, Tân An Hội, Củ Chi, TP.HCM</p>
+          <p>MST: 0318979193</p>
+        </div>
+        <div className="text-right text-[10px] italic">
+          <p>Mẫu số 02 - VT</p>
+          <p>Ban hành theo QĐ số 15/2006/QĐ-BTC</p>
+        </div>
+      </div>
+      <p className="mt-4 text-center text-base font-bold uppercase">Phiếu nhập hàng mạ, sơn về (gộp)</p>
+      <p className="text-center italic">Ngày {day.toFormat("dd")} / {day.toFormat("MM")} / {day.toFormat("yyyy")}</p>
+      <div className="mt-4 space-y-0.5">
+        <p>Bộ phận: KHO TỔNG</p>
+        <p>Lý do: Nhập kho Cty PROSIMEX (gộp nhiều phiếu đi)</p>
+      </div>
+      <table className="mt-3 w-full border-collapse text-[11px]">
+        <thead>
+          <tr>
+            {["STT", "PHIẾU ĐI (PO)", "ĐƠN HÀNG", "TÊN HÀNG", "ĐVT", "SỐ LƯỢNG"].map(h => (
+              <th key={h} className={cn(cell, "text-center font-bold")}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {Array.from({ length: rowCount }, (_, i) => {
+            const r = lines[i];
+            return (
+              <tr key={i} className="h-6">
+                <td className={cn(cell, "text-center")}>{i + 1}</td>
+                <td className={cell}>{r?.po || ""}</td>
+                <td className={cell}>{r?.order || ""}</td>
+                <td className={cell}>{r?.name || ""}</td>
+                <td className={cn(cell, "text-center")}>{r ? "cái" : ""}</td>
+                <td className={cn(cell, "text-right")}>{r ? fmtSlipNum(r.qty, 0) : ""}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div className="mt-6 flex justify-between text-center font-bold">
+        <div className="w-1/3"><p>Thủ kho</p><div className="h-20" /></div>
+        <div className="w-1/3"><p>Người nhận hàng</p><div className="h-20" /></div>
+      </div>
+    </div>
+  );
+}
+
+function InboundBatchSlipDialog({ open, onOpenChange, batch }) {
+  return (
+    <>
+      <style>{`
+        @media print {
+          body > * { display: none !important; }
+          body > #inbound-batch-slip-print { display: block !important; }
+          @page { size: A4; margin: 12mm; }
+        }
+      `}</style>
+      {batch && createPortal(
+        <div id="inbound-batch-slip-print" className="hidden">
+          <InboundBatchSlipSheet batch={batch} />
+        </div>,
+        document.body
+      )}
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="w-[90vw] max-w-[90vw] max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-200 bg-white shadow-xl">
+          <DialogHeader>
+            <DialogTitle className="text-lg font-black text-zinc-900">Phiếu nhập về gộp</DialogTitle>
+          </DialogHeader>
+          <div className="rounded-xl border border-zinc-200 p-6">
+            {batch && <InboundBatchSlipSheet batch={batch} />}
+          </div>
+          <DialogFooter className="gap-2 pt-4">
+            <Button variant="outline" onClick={() => onOpenChange(false)} className="rounded-lg border-zinc-200 font-bold text-zinc-700 hover:bg-zinc-50">Đóng</Button>
+            <Button onClick={() => window.print()} className="gap-2 rounded-lg bg-indigo-600 font-bold text-white hover:bg-indigo-700">
+              <Printer className="h-4 w-4" /> In phiếu
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 function mapTicketItemForEdit(item) {
   return {
     localKey: item.id,
@@ -1815,13 +2392,6 @@ function EditOutsourcingTicketDialog({ open, onOpenChange, ticketCode, type, ord
       }
       if (field === 'accessory_quantity' && value) {
         newItem.quantity_out = "";
-      }
-      if (field === 'quantity_out' && newItem.order_quantity) {
-        const maxAllowed = Math.floor(parseFloat(newItem.order_quantity) * 1.03);
-        if (parseFloat(value) > maxAllowed) {
-          toast.warning(`SL Xuất BP chính tối đa là ${maxAllowed} (SL Order ${newItem.order_quantity} + 3%)`);
-          newItem.quantity_out = String(maxAllowed);
-        }
       }
       return newItem;
     }));
@@ -2137,7 +2707,6 @@ function EditOutsourcingTicketDialog({ open, onOpenChange, ticketCode, type, ord
                           min="0"
                           className="h-10 font-bold text-blue-900 border-blue-200"
                               value={item.quantity_out}
-                              max={item.order_quantity ? Math.floor(parseFloat(item.order_quantity) * 1.03) : undefined}
                               // disabled={!!item.accessory_quantity}
                               onChange={e => handleItemChange(item.localKey, "quantity_out", e.target.value)}
                             />

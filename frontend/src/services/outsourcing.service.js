@@ -17,6 +17,14 @@ export const outsourcingService = {
     const { data } = await api.post(`/outsourcing/${id}/returns`, payload);
     return data;
   },
+  getPendingReturns: async (params = {}) => {
+    const { data } = await api.get('/outsourcing/pending-returns', { params });
+    return data;
+  },
+  addReturnBatch: async (payload) => {
+    const { data } = await api.post('/outsourcing/returns/batch', payload);
+    return data;
+  },
   updateReturn: async (returnId, payload) => {
     const { data } = await api.put(`/outsourcing/returns/${returnId}`, payload);
     return data;
