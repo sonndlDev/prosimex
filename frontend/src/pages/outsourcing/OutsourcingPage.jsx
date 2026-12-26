@@ -1882,12 +1882,12 @@ function InboundWorklist({ orders, products, suppliers, setActiveTab }) {
       <div key={b.batch_key} className="group flex items-start gap-3 rounded-xl border border-zinc-200 bg-white p-3 transition-all hover:border-indigo-200 hover:shadow-sm">
         <div className="flex h-12 w-14 shrink-0 flex-col items-center justify-center rounded-lg bg-indigo-50 leading-none text-indigo-700">
           <span className="text-base font-black tabular-nums">{b.created_at ? DateTime.fromISO(b.created_at).toFormat("HH:mm") : "--:--"}</span>
-          <span className="mt-0.5 text-[9px] font-bold uppercase">Mẻ {seq}</span>
+          <span className="mt-0.5 text-[9px] font-bold uppercase">{seq}</span>
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-bold text-zinc-600">{b.line_count} dòng · {b.ticket_count} phiếu</span>
-            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-bold text-indigo-700">Σ về {fmtNum(b.total_main)}</span>
+            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-bold text-indigo-700">Tổng về {fmtNum(b.total_main)}</span>
             {b.total_accessory > 0 && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-700">Σ pk/lỗi {fmtNum(b.total_accessory)}</span>}
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1">
@@ -2174,7 +2174,7 @@ function InboundWorklist({ orders, products, suppliers, setActiveTab }) {
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 pt-2">
             <span className="text-xs font-bold text-zinc-600">
-              <b className="text-zinc-900">{selectedLines.length}</b> dòng · <b className="text-zinc-900">{ticketCount}</b> phiếu · Σ về <b className="text-indigo-600">{fmtNum(totalMain)}</b> · Σ PK/lỗi <b className="text-amber-600">{fmtNum(totalAccessory)}</b> · Σ KG <b className="text-emerald-600">{fmtNum(totalNetKg)}</b>
+              <b className="text-zinc-900">{selectedLines.length}</b> dòng · <b className="text-zinc-900">{ticketCount}</b> phiếu · Tổng về <b className="text-indigo-600">{fmtNum(totalMain)}</b> · Tổng PK/lỗi <b className="text-amber-600">{fmtNum(totalAccessory)}</b> · Tổng KG <b className="text-emerald-600">{fmtNum(totalNetKg)}</b>
             </span>
             <div className="flex items-center gap-2">
               <Button type="button" variant="outline" onClick={printCurrent} className="h-11 gap-2 font-bold">
